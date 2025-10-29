@@ -76,15 +76,6 @@ check_sudo() {
     log_success "Running with sudo privileges as user: $ACTUAL_USER"
 }
 
-# Detect WSL2
-detect_wsl2() {
-    if grep -qiE '(Microsoft|WSL)' /proc/version 2>/dev/null; then
-        log_warn "WSL2 environment detected"
-        return 0
-    fi
-    return 1
-}
-
 # Run command as actual user
 run_as_user() {
     sudo -H -u "$ACTUAL_USER" bash -c "$*"
@@ -677,7 +668,6 @@ main() {
     
     # Check prerequisites
     check_sudo
-    detect_wsl2
     
     # Setup environment
     install_system_deps
