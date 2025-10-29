@@ -13,7 +13,7 @@
 set -euo pipefail
 
 # Script metadata
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.0.1"
 SCRIPT_NAME="$(basename "$0")"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 
@@ -164,17 +164,19 @@ setup_pipx() {
     log_section "Setting Up pipx"
     
     if ! command -v pipx &>/dev/null; then
-        log_info "Installing pipx..."
-        apt-get install -y python3-pipx >> "$LOG_FILE" 2>&1
+        log_info "Installing pipx via pip..."
+        # Install pipx using pip instead of apt to avoid conflicts
+        run_as_user "python3 -m pip install --user pipx" >> "$LOG_FILE" 2>&1
+        
+        # Ensure pipx is in PATH for the current session
+        export PATH="${ACTUAL_HOME}/.local/bin:$PATH"
+        
+        log_info "Ensuring pipx path..."
+        run_as_user "python3 -m pipx ensurepath" >> "$LOG_FILE" 2>&1 || true
     else
         log_info "pipx already installed"
+        export PATH="${ACTUAL_HOME}/.local/bin:$PATH"
     fi
-    
-    log_info "Ensuring pipx path..."
-    run_as_user "pipx ensurepath" >> "$LOG_FILE" 2>&1 || true
-    
-    # Add to PATH for this script
-    export PATH="${ACTUAL_HOME}/.local/bin:$PATH"
     
     # Add to bashrc idempotently
     local bashrc="${ACTUAL_HOME}/.bashrc"
@@ -195,13 +197,15 @@ install_go_tool() {
     local tool_name="$1"
     local go_module="$2"
     local extra_env="$3"
+    local version="${4:-latest}"
     
     log_info "Installing $tool_name via go install..."
     
-    local install_cmd="export GOPATH=$GOPATH && export PATH=$GO_BIN:\$PATH && $extra_env go install -v $go_module@latest"
+    local install_cmd="export GOPATH=$GOPATH && export PATH=$GO_BIN:\$PATH && $extra_env go install -v $go_module@$version"
     
     if run_as_user "$install_cmd" >> "$LOG_FILE" 2>&1; then
-        local binary_name=$(basename "$go_module" | cut -d'/' -f1)
+        # Extract binary name from the last part of the module path
+        local binary_name=$(basename "$go_module")
         local binary_path="$GO_BIN/$binary_name"
         
         if [[ -f "$binary_path" ]]; then
@@ -261,7 +265,7 @@ install_apt_tool() {
 install_git_tool() {
     local tool_name="$1"
     local repo_url="$2"
-    local post_install="$3"
+    local is_python="${3:-false}"
     
     local repo_dir="$TOOLS_DIR/$tool_name"
     
@@ -283,19 +287,24 @@ install_git_tool() {
     
     chown -R "$ACTUAL_USER:$ACTUAL_USER" "$repo_dir"
     
-    # Run post-install commands
-    if [[ -n "$post_install" ]]; then
-        log_info "Running post-install for $tool_name..."
-        if run_as_user "cd $repo_dir && $post_install" >> "$LOG_FILE" 2>&1; then
+    # Handle Python tools with virtual environment
+    if [[ "$is_python" == "true" ]]; then
+        log_info "Setting up Python virtual environment for $tool_name..."
+        
+        local setup_cmd="cd $repo_dir && python3 -m venv ext_env && source ext_env/bin/activate && pip install -r requirements.txt && deactivate"
+        
+        if run_as_user "$setup_cmd" >> "$LOG_FILE" 2>&1; then
             TOOL_STATUS["$tool_name"]="OK"
             TOOL_PATH["$tool_name"]="$repo_dir"
-            log_success "$tool_name post-install completed"
+            TOOL_NOTES["$tool_name"]="Use: cd $repo_dir && source ext_env/bin/activate && python3 ..."
+            log_success "$tool_name installed in virtual environment"
         else
             TOOL_STATUS["$tool_name"]="FAIL"
-            TOOL_NOTES["$tool_name"]="Post-install failed. Try: pip3 install --user -r requirements.txt"
-            log_error "$tool_name post-install failed"
+            TOOL_NOTES["$tool_name"]="Virtual environment setup failed. Try manually: cd $repo_dir && python3 -m venv ext_env && source ext_env/bin/activate && pip install -r requirements.txt"
+            log_error "$tool_name virtual environment setup failed"
         fi
     else
+        # Non-Python tools
         TOOL_STATUS["$tool_name"]="OK"
         TOOL_PATH["$tool_name"]="$repo_dir"
         log_success "$tool_name installed successfully"
@@ -383,6 +392,7 @@ install_all_tools() {
     install_go_tool "wordlistgen" "github.com/ameenmaali/wordlistgen" ""
     install_go_tool "anew" "github.com/tomnomnom/anew" ""
     install_go_tool "cf-hero" "github.com/musana/cf-hero/cmd/cf-hero" ""
+    install_go_tool "Amass" "github.com/owasp-amass/amass/v5/cmd/amass" "CGO_ENABLED=0" "main"
     
     # pipx-based tools
     log_section "Installing Python Tools (pipx)"
@@ -395,7 +405,6 @@ install_all_tools() {
     log_section "Installing APT Tools"
     
     install_apt_tool "theHarvester" "theharvester"
-    install_apt_tool "Amass" "amass"
     install_apt_tool "massdns" "massdns"
     install_apt_tool "cewl" "cewl"
     install_apt_tool "apktool" "apktool"
@@ -406,12 +415,12 @@ install_all_tools() {
     # Git-based tools
     log_section "Installing Git-based Tools"
     
-    install_git_tool "trufflehog" "https://github.com/trufflesecurity/trufflehog.git" ""
-    install_git_tool "GitDorker" "https://github.com/obheda12/GitDorker.git" "pip3 install --user -r requirements.txt"
-    install_git_tool "github-search" "https://github.com/gwen001/github-search.git" "pip3 install --user -r requirements.txt"
-    install_git_tool "Ghauri" "https://github.com/r0oth3x49/ghauri.git" "pip3 install --user -r requirements.txt"
-    install_git_tool "CloakQuest3r" "https://github.com/spyboy-productions/CloakQuest3r.git" "pip3 install --user -r requirements.txt"
-    install_git_tool "resolvers" "https://github.com/trickest/resolvers.git" ""
+    install_git_tool "trufflehog" "https://github.com/trufflesecurity/trufflehog.git" "false"
+    install_git_tool "GitDorker" "https://github.com/obheda12/GitDorker.git" "true"
+    install_git_tool "github-search" "https://github.com/gwen001/github-search.git" "true"
+    install_git_tool "Ghauri" "https://github.com/r0oth3x49/ghauri.git" "true"
+    install_git_tool "CloakQuest3r" "https://github.com/spyboy-productions/CloakQuest3r.git" "true"
+    install_git_tool "resolvers" "https://github.com/trickest/resolvers.git" "false"
     
     log_success "Tool installation complete!"
 }
@@ -426,7 +435,7 @@ verify_tools() {
             
             # Try to run verification command
             case $tool in
-                httpx|subfinder|ffuf|waybackurls|gau|hakrawler|katana|assetfinder|anew|shuffledns|chaos-client|prips|jsluice|gospider|shosubgo|wordlistgen|cf-hero)
+                httpx|subfinder|ffuf|waybackurls|gau|hakrawler|katana|assetfinder|anew|shuffledns|chaos-client|prips|jsluice|gospider|shosubgo|wordlistgen|cf-hero|Amass|amass)
                     if run_as_user "$tool_path -h" >> "$LOG_FILE" 2>&1; then
                         log_success "$tool verified: $tool_path"
                     else
@@ -553,6 +562,33 @@ generate_report() {
         
         echo ""
         echo "========================================================================"
+        echo "Python Tools Usage (Virtual Environments)"
+        echo "========================================================================"
+        echo ""
+        echo "Git-based Python tools are installed in isolated virtual environments."
+        echo "To use them, activate their virtual environment first:"
+        echo ""
+        echo "# GitDorker"
+        echo "cd /opt/GitDorker && source ext_env/bin/activate"
+        echo "python3 GitDorker.py -h"
+        echo "deactivate"
+        echo ""
+        echo "# github-search"
+        echo "cd /opt/github-search && source ext_env/bin/activate"
+        echo "python3 github-search.py -h"
+        echo "deactivate"
+        echo ""
+        echo "# Ghauri"
+        echo "cd /opt/Ghauri && source ext_env/bin/activate"
+        echo "python3 ghauri.py -h"
+        echo "deactivate"
+        echo ""
+        echo "# CloakQuest3r"
+        echo "cd /opt/CloakQuest3r && source ext_env/bin/activate"
+        echo "python3 cloakquest3r.py -h"
+        echo "deactivate"
+        echo ""
+        echo "========================================================================"
         echo "Verification Commands"
         echo "========================================================================"
         echo ""
@@ -561,15 +597,12 @@ generate_report() {
         echo "subfinder -h"
         echo "ffuf -h"
         echo "katana -h"
+        echo "amass -h"
         echo ""
         echo "# Test Python tools:"
         echo "bbot --help"
         echo "arjun --help"
         echo "waymore --help"
-        echo ""
-        echo "# Test Git-based tools:"
-        echo "python3 /opt/GitDorker/GitDorker.py -h"
-        echo "python3 /opt/Ghauri/ghauri.py -h"
         echo ""
         echo "# Source your bashrc to update PATH:"
         echo "source ~/.bashrc"
@@ -580,19 +613,23 @@ generate_report() {
         echo ""
         echo "1. All Git repositories are cloned in: /opt"
         echo ""
-        echo "2. API Keys: Some tools require API keys for full functionality:"
+        echo "2. Python tools use isolated virtual environments in their directories"
+        echo "   This prevents conflicts with system Python packages"
+        echo ""
+        echo "3. API Keys: Some tools require API keys for full functionality:"
         echo "   - Subfinder: ~/.config/subfinder/config.yaml"
         echo "   - Amass: ~/.config/amass/config.ini"
         echo "   - Shosubgo: SHODAN_API_KEY environment variable"
         echo "   - Chaos: ~/.config/chaos/config.yaml"
         echo ""
-        echo "3. Tool Updates: To update Go tools, re-run their install commands:"
+        echo "4. Tool Updates: To update Go tools, re-run their install commands:"
         echo "   go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest"
         echo ""
-        echo "4. Python Tools: For tools in /opt, pull latest with:"
+        echo "5. Python Tools: For tools in /opt, pull latest with:"
         echo "   cd /opt/<tool-name> && git pull"
+        echo "   Then reactivate venv and reinstall: source ext_env/bin/activate && pip install -r requirements.txt"
         echo ""
-        echo "5. Wordlists: Consider downloading SecLists:"
+        echo "6. Wordlists: Consider downloading SecLists:"
         echo "   git clone https://github.com/danielmiessler/SecLists.git /opt/SecLists"
         echo ""
         echo "========================================================================"
@@ -629,13 +666,19 @@ print_final_instructions() {
    httpx -h
    subfinder -h
    bbot --help
+   amass -h
 
-3. Configure API keys for enhanced functionality:
+3. For Python tools in /opt, activate their virtual environments:
+   cd /opt/GitDorker && source ext_env/bin/activate
+   python3 GitDorker.py -h
+   deactivate
+
+4. Configure API keys for enhanced functionality:
    - Subfinder: ~/.config/subfinder/config.yaml
    - Amass: ~/.config/amass/config.ini
    - Shodan: export SHODAN_API_KEY="your-key"
 
-4. Install GUI tools manually (if needed):
+5. Install GUI tools manually (if needed):
    - Chrome
    - Firefox
    - Burp Suite
@@ -643,10 +686,10 @@ print_final_instructions() {
    - Caido
    - Postman
 
-5. Download wordlists (optional):
+6. Download wordlists (optional):
    sudo git clone https://github.com/danielmiessler/SecLists.git /opt/SecLists
 
-6. All Git-based tools are in /opt directory
+7. All Git-based tools are in /opt directory
 
 Happy hunting! 🎯
 
